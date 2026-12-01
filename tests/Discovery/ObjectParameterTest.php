@@ -44,6 +44,29 @@ final class CallableObjectHandler
         return $message();
     }
 }
+#[AsCommandHandler(IterableObjectMessage::class)]
+#[AsQueryHandler(IterableObjectMessage::class)]
+final class CompoundObjectHandler
+{
+    public function __invoke((Countable&Traversable)|CallableObjectMessage $message): string
+    {
+        return $message instanceof CallableObjectMessage ? $message() : 'count:' . count($message);
+    }
+}
+final class CountOnlyMessage implements Countable
+{
+    public function count(): int
+    {
+        return 1;
+    }
+}
+#[AsCommandHandler(CountOnlyMessage::class)]
+final class IncompleteIntersectionHandler
+{
+    public function __invoke((Countable&Traversable)|CallableObjectMessage $message): void
+    {
+    }
+}
 #[AsCommandHandler(stdClass::class)]
 final class NonIterableObjectHandler
 {
@@ -59,7 +82,7 @@ final class NonCallableObjectHandler
     }
 }
 
-it('dispatches iterable and callable object messages from source and built maps', function (
+it('dispatches iterable, callable and compound object types from source and built maps', function (
     string $handlerClass,
     object $message,
     string $expected,
@@ -88,9 +111,10 @@ it('dispatches iterable and callable object messages from source and built maps'
 })->with([
     'iterable' => [IterableObjectHandler::class, new IterableObjectMessage(['iterable result']), 'iterable result'],
     'callable' => [CallableObjectHandler::class, new CallableObjectMessage(), 'callable result'],
+    'compound type' => [CompoundObjectHandler::class, new IterableObjectMessage(['first', 'second']), 'count:2'],
 ])->with([false, true]);
 
-it('rejects an explicit object class incompatible with iterable or callable', function (string $handlerClass): void {
+it('rejects an explicit object class incompatible with its parameter type', function (string $handlerClass): void {
     $index = new CqrsDiscoveryIndex(new ClassIterator([$handlerClass => new ClassInfo($handlerClass)]));
     expect(fn () => $index->commandHandlers())->toThrow(InvalidDiscoveryDeclarationException::class, 'is incompatible');
-})->with([NonIterableObjectHandler::class, NonCallableObjectHandler::class]);
+})->with([NonIterableObjectHandler::class, NonCallableObjectHandler::class, IncompleteIntersectionHandler::class]);

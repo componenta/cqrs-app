@@ -15,9 +15,10 @@ use Componenta\CQRS\App\Build\CqrsBuilder;
 
 final class BuildFixture
 {
-    public static function store(string $root): BuildStore
+    /** @param list<string> $requiredArtifacts */
+    public static function store(string $root, array $requiredArtifacts = []): BuildStore
     {
-        return new BuildStore($root . '/build');
+        return new BuildStore($root . '/build', requiredArtifacts: $requiredArtifacts);
     }
 
     public static function read(string $root): array
@@ -39,10 +40,11 @@ final class BuildFixture
         return (new ApplicationBuildOrchestrator([$builder], self::store($root)))->build();
     }
 
-    public static function provider(string $root, bool $forceSource = false): \Closure
+    /** @param list<string> $requiredArtifacts */
+    public static function provider(string $root, bool $forceSource = false, array $requiredArtifacts = []): \Closure
     {
-        return static function () use ($root, $forceSource): array {
-            $store = self::store($root);
+        return static function () use ($root, $forceSource, $requiredArtifacts): array {
+            $store = self::store($root, $requiredArtifacts);
             $prepared = $forceSource ? null : $store->load();
             return [ConfigKey::DEPENDENCIES => [
                 ConfigKey::FACTORIES => [
