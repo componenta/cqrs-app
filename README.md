@@ -99,7 +99,7 @@ return [
 ];
 ```
 
-On the first locator resolution, the shared `cqrs.maps` factory validates explicit configuration and reads its artifact from the `PreparedBuild` selected by App. It checks the optional `App\ConfigKey::PREPARED_BUILD` service ID, not a potentially autowired class. A missing, skipped, incompatible or malformed artifact uses the runtime discovery index and explicit registrations. `APP_DISCOVERY_SOURCE=1` bypasses the snapshot. Configuration and source errors propagate. Runtime does not create directories, write files or invoke a builder.
+On the first locator resolution, the shared `cqrs.maps` factory validates explicit configuration and reads its artifact from the `PreparedBuild` selected by App. It checks the optional `App\ConfigKey::PREPARED_BUILD` service ID, not a potentially autowired class. A missing, skipped, incompatible or malformed optional artifact uses the runtime discovery index and explicit registrations. If App requires `cqrs.maps`, the artifact and its CQRS registrations must be valid. `APP_DISCOVERY_SOURCE=1` bypasses the snapshot. Configuration and source errors propagate. Runtime does not create directories, write files or invoke a builder.
 
 A valid prepared payload is the complete registration snapshot: current explicit registrations are validated but are not merged over it. Rebuild after changing registrations. Command and query service instances are still resolved through the current container.
 

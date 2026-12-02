@@ -10,7 +10,8 @@ use Componenta\Config\ContainerValue;
 use Componenta\CQRS\App\Build\CqrsBuilder;
 use Componenta\CQRS\App\Discovery\CqrsDiscoveryIndex;
 use Componenta\CQRS\Internal\RegistrationNormalizer;
-use Throwable;
+use Componenta\CQRS\Map\Exception\InvalidCqrsMapException;
+use RuntimeException;
 
 /** @phpstan-import-type Maps from RegistrationNormalizer */
 final class CqrsMapsFactory
@@ -44,7 +45,14 @@ final class CqrsMapsFactory
 
         try {
             return RegistrationNormalizer::maps($map);
-        } catch (Throwable) {
+        } catch (InvalidCqrsMapException $error) {
+            if ($prepared->isRequired(CqrsBuilder::ARTIFACT_ID)) {
+                throw new RuntimeException(
+                    sprintf('Required build artifact "%s" contains an invalid CQRS map.', CqrsBuilder::ARTIFACT_ID),
+                    previous: $error,
+                );
+            }
+
             return null;
         }
     }

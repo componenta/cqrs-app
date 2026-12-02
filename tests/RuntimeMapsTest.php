@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Componenta\App\Build\ApplicationBuildOrchestrator;
+use Componenta\CQRS\App\Build\CqrsBuilder;
+use Componenta\CQRS\App\Factory\CqrsMapsFactory;
 use Componenta\CQRS\App\Tests\BuildFixture;
 use Componenta\ClassFinder\ClassIterator;
 use Componenta\Config\ConfigFactory;
@@ -13,6 +15,7 @@ use Componenta\CQRS\App\ConfigProvider;
 use Componenta\CQRS\Command\Attribute\AsCommandHandler;
 use Componenta\CQRS\Command\CommandBusInterface;
 use Componenta\CQRS\Command\Locator\CommandHandlerLocatorInterface;
+use Componenta\CQRS\Map\Exception\InvalidCqrsMapException;
 use Componenta\CQRS\Query\Locator\QueryHandlerLocatorInterface;
 use Componenta\DI\ContainerFactory;
 use Componenta\Stdlib\PathResolver;
@@ -33,15 +36,22 @@ final class RuntimeMapHandler
         return 'result:' . $command->value;
     }
 }
-function runtimeMapsContainer(string $root, ClassIterator $classes, array $config = [], string $environment = 'production', bool $forceSource = false): ContainerValue
-{
+/** @param list<string> $requiredArtifacts */
+function runtimeMapsContainer(
+    string $root,
+    ClassIterator $classes,
+    array $config = [],
+    string $environment = 'production',
+    bool $forceSource = false,
+    array $requiredArtifacts = [],
+): ContainerValue {
     $composition = (new ConfigFactory())->create(
         new Environment(['APP_ENV' => $environment, 'APP_DISCOVERY_SOURCE' => $forceSource]),
         new \Componenta\App\ConfigProvider(),
         new \Componenta\App\Console\ConfigProvider(),
         new \Componenta\CQRS\ConfigProvider(),
         new ConfigProvider(),
-        BuildFixture::provider($root, $forceSource),
+        BuildFixture::provider($root, $forceSource, $requiredArtifacts),
         static fn (): array => [
             ...$config,
             DependencyKey::DEPENDENCIES => [
@@ -391,6 +401,29 @@ it('rejects unsupported prepared payloads and schemas without rewriting the sele
     'future schema' => [['command_handlers' => [], 'query_handlers' => [], 'command_listeners' => []], 2],
 ]);
 
+it('rejects invalid registrations in an explicitly required CQRS map', function (): void {
+    $root = sys_get_temp_dir() . '/cqrs_required_payload_' . bin2hex(random_bytes(8));
+    try {
+        $published = BuildFixture::publish($root, ['command_handlers' => []]);
+        $required = [CqrsBuilder::ARTIFACT_ID];
+        $container = runtimeMapsContainer($root, runtimeMapsClasses(), requiredArtifacts: $required);
+
+        try {
+            (new CqrsMapsFactory())($container);
+            throw new RuntimeException('The required CQRS map was accepted.');
+        } catch (RuntimeException $error) {
+            expect($error->getMessage())->toBe('Required build artifact "cqrs.maps" contains an invalid CQRS map.')
+                ->and($error->getPrevious())->toBeInstanceOf(InvalidCqrsMapException::class);
+        }
+
+        expect(BuildFixture::store($root, $required)->load()?->generation)->toBe($published->generation);
+        $recovery = runtimeMapsContainer($root, runtimeMapsClasses(), forceSource: true, requiredArtifacts: $required);
+        expect($recovery->get(CommandBusInterface::class)->dispatch(new RuntimeMapCommand('recovered'))->result?->value)
+            ->toBe('result:recovered');
+    } finally {
+        BuildFixture::remove($root);
+    }
+});
 
 it('bypasses a stale CQRS map during explicit source recovery', function (): void {
     $root = sys_get_temp_dir() . '/cqrs_recovery_' . bin2hex(random_bytes(8));
