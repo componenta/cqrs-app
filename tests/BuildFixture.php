@@ -72,11 +72,26 @@ final class BuildFixture
         );
         foreach ($files as $file) {
             if ($file->isDir() && !$file->isLink()) {
-                rmdir($file->getPathname());
+                self::removeDirectory($file->getPathname());
             } else {
                 unlink($file->getPathname());
             }
         }
-        rmdir($root);
+        self::removeDirectory($root);
+    }
+
+    private static function removeDirectory(string $directory): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            // An unlinked file can remain pending while another handle is open.
+            for ($retry = 0; $retry < 8; ++$retry) {
+                if (@rmdir($directory)) {
+                    return;
+                }
+                usleep(25_000);
+            }
+        }
+
+        rmdir($directory);
     }
 }
