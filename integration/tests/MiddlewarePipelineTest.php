@@ -13,6 +13,7 @@ use LogicException;
 use RuntimeException;
 use PHPUnit\Framework\Assert;
 use Componenta\App\Build\ApplicationBuildOrchestrator;
+use Componenta\Backoff\FixedBackoff;
 use Componenta\ClassFinder\ClassIterator;
 use Componenta\ClassFinder\ClassIteratorInterface;
 use Componenta\Config\ConfigFactory;
@@ -45,6 +46,8 @@ use Componenta\DI\ContainerFactory;
 use Componenta\Identity\IdentityInterface;
 use Componenta\Identity\IdentityProviderInterface;
 use Componenta\Identity\UuidInterface;
+use Componenta\Lock\LeaseManagerInterface;
+use Componenta\Lock\MemoryLockManager;
 use Componenta\Policy\Actor\ActorAwareInterface;
 use Componenta\Policy\Actor\Guest;
 use Componenta\Policy\Policies\Allow;
@@ -66,14 +69,12 @@ use Cycle\Database\Database;
 use Cycle\Database\DatabaseInterface;
 use Cycle\Database\Config\SQLiteDriverConfig;
 use Cycle\Database\Driver\SQLite\SQLiteDriver;
-use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\Store\InMemoryStore;
 
 function check(mixed $actual, mixed $expected, string $context): void
 {
     Assert::assertSame($expected, $actual, $context);
 }
-#[Async('audit.integrated', destination: 'audit'), Retry(attempts: 2, delayMs: 0), Lock('audit:{id}', blocking: false), Allow]
+#[Async('audit.integrated', destination: 'audit'), Retry(maxAttempts: 2, backoff: new FixedBackoff(0)), Lock('audit:{id}', waitMilliseconds: 0), Allow]
 final readonly class IntegratedCommand implements ActorAwareInterface
 {
     public function __construct(public object $actor, public string $id, public bool $alwaysFail = false)
@@ -97,13 +98,13 @@ final class IntegrationState
 #[AsCommandHandler]
 final readonly class IntegratedHandler
 {
-    public function __construct(private DatabaseInterface $database, private IntegrationState $state, private LockFactory $locks)
+    public function __construct(private DatabaseInterface $database, private IntegrationState $state, private LeaseManagerInterface $locks)
     {
     }
     public function __invoke(IntegratedCommand $command): string
     {
-        $probe = $this->locks->createLock('audit:' . $command->id);
-        check($probe->acquire(false), false, 'lock held during handler');
+        $probe = $this->locks->tryAcquireLease('audit:' . $command->id, 1_000);
+        check($probe, null, 'lock held during handler');
         $attempt = $this->state->attempts[$command->id] = ($this->state->attempts[$command->id] ?? 0) + 1;
         $this->database->execute('INSERT INTO audit_results (id, attempt) VALUES (?, ?)', [$command->id, $attempt]);
         if ($command->alwaysFail || $attempt === 1) {
@@ -145,7 +146,7 @@ it('preserves Queue delivery, policy, retry, locking and transaction semantics w
             $wire = new JsonMessageCodec(new MessageLimits(4096, 16384, 2048, 8));
             $queue = new InMemoryQueue('audit', $wire, new Clock(), 60_000, 3);
             $state = new IntegrationState();
-            $locks = new LockFactory(new InMemoryStore());
+            $locks = new MemoryLockManager();
             $visits = 0;
             $classes = new ClassIterator((static function () use (&$visits, $mode): Generator {
                 ++$visits;
@@ -190,7 +191,7 @@ it('preserves Queue delivery, policy, retry, locking and transaction semantics w
                         \Componenta\App\ConfigKey::DISCOVERY_SOURCE => $classes,
                         ClassIteratorInterface::class => $classes,
                         DatabaseInterface::class => $database,
-                        LockFactory::class => $locks,
+                        LeaseManagerInterface::class => $locks,
                         IntegrationState::class => $state,
                         EnqueueMiddleware::class => new EnqueueMiddleware($commands, ['audit' => $queue->publisher()]),
                     ]],
@@ -220,8 +221,8 @@ it('preserves Queue delivery, policy, retry, locking and transaction semantics w
             check($state->attempts, ['success' => 2, 'failure' => 2], 'retry exhausted');
             check($container->get(QueryBusInterface::class)->handle(new IntegratedQuery()), [['id' => 'success', 'attempt' => 2]], 'all failed attempts rolled back');
             foreach (['success', 'failure'] as $id) {
-                $probe = $locks->createLock('audit:' . $id);
-                check($probe->acquire(false), true, 'lock released after ' . $id);
+                $probe = $locks->tryAcquireLease('audit:' . $id, 1_000);
+                check($probe !== null, true, 'lock released after ' . $id);
                 $probe->release();
             }
             check($worker->processOne(), ProcessingResult::Idle, 'empty queue');
