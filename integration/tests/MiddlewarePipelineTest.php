@@ -32,7 +32,6 @@ use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Command\Middleware\TransactionMiddleware;
 use Componenta\CQRS\Command\Middleware\EventMiddleware;
 use Componenta\CQRS\Policy\Queue\ActorAwareCommandCodec;
-use Componenta\CQRS\Policy\Transport\ActorRepositoryInterface;
 use Componenta\CQRS\Queue\Attribute\Async;
 use Componenta\CQRS\Queue\CommandRegistration;
 use Componenta\CQRS\Queue\CommandRegistry;
@@ -43,6 +42,8 @@ use Componenta\CQRS\Queue\QueueCommandHandler;
 use Componenta\CQRS\Query\Attribute\AsQueryHandler;
 use Componenta\CQRS\Query\QueryBusInterface;
 use Componenta\DI\ContainerFactory;
+use Componenta\Identity\IdentityInterface;
+use Componenta\Identity\IdentityProviderInterface;
 use Componenta\Identity\UuidInterface;
 use Componenta\Policy\Actor\ActorAwareInterface;
 use Componenta\Policy\Actor\Guest;
@@ -155,8 +156,8 @@ it('preserves Queue delivery, policy, retry, locking and transaction semantics w
                     yield $class => new ClassInfo($class);
                 }
             })());
-            $actors = new class () implements ActorRepositoryInterface {
-                public function findByUuid(UuidInterface $uuid): ?object
+            $actors = new class () implements IdentityProviderInterface {
+                public function findByUuid(UuidInterface $uuid): ?IdentityInterface
                 {
                     throw new LogicException('Guest needs no repository.');
                 }
