@@ -18,3 +18,9 @@ it('loads every Componenta integration dependency from its working package direc
         expect(realpath(InstalledVersions::getInstallPath($package)))->toBe(realpath($expected));
     }
 });
+
+it('assembles the Queue integration without any retired transport package', function (): void {
+    $retiredPackages = preg_grep('~\Acomponenta/cqrs-transport(?:-|\z)~', InstalledVersions::getInstalledPackages());
+
+    expect($retiredPackages)->toBe([]);
+});

@@ -117,7 +117,7 @@ Remove the previous independent CQRS artifact during deployment and run `app:bui
 
 ## Integration tests
 
-The cross-package suite uses the working copies of App, Config, DI, CQRS and its extensions from sibling directories. It verifies Composer loading from those directories, the ordinary application build command, and transport, policy, retry, locking and transactions with source and built maps. SQLite runs in memory.
+The cross-package suite uses the working copies of App, Config, DI, CQRS and its extensions from sibling directories. It verifies Composer loading, the application build command, and Queue delivery, policy, retry, locking and transactions with source and built maps. SQLite runs in memory.
 
 With the companion repositories checked out beside this package, run:
 
@@ -126,4 +126,4 @@ composer --working-dir=integration install
 composer test:integration
 ```
 
-PHP requires `pdo_sqlite` and `mbstring`, version 8.5.13 or later. The path repository version map describes the target releases; the corresponding refactor sources must be checked out until those releases are published. This matrix requires the compatibility releases CQRS Policy 4.1, CQRS Transport 5.1 and CQRS Transaction Cycle 3.1, plus the Retry 4, Lock 4 and Policy 4 refactor lines. Earlier released extensions whose bounds stop at Config 3 or CQRS 4 cannot satisfy it.
+Use PHP 8.5.13 or later with `pdo_sqlite` and `mbstring`. Check out the matching Queue, CQRS Queue and CQRS Policy sources beside this package. The integration manifest identifies these three checkouts as `dev-queue-cutover`, with aliases for their target API lines. CQRS Transaction Cycle 3.1, CQRS Retry 4, CQRS Lock 4 and Policy 4 also participate in the suite.
