@@ -26,22 +26,20 @@ use Componenta\CQRS\Command\Event\CommandProcessEvent;
 use Componenta\CQRS\Command\Event\CommandProcessedEvent;
 use Componenta\CQRS\Command\Event\CommandFailedEvent;
 use Componenta\CQRS\Command\Exception\RetryableExceptionInterface;
-use Componenta\CQRS\Command\Middleware\TransportMiddleware;
 use Componenta\CQRS\Command\Middleware\PolicyMiddleware;
 use Componenta\CQRS\Command\Middleware\RetryMiddleware;
 use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Command\Middleware\TransactionMiddleware;
 use Componenta\CQRS\Command\Middleware\EventMiddleware;
-use Componenta\CQRS\Command\Transport\CommandSerializerInterface;
-use Componenta\CQRS\Command\Transport\CommandWorker;
-use Componenta\CQRS\Command\Transport\Envelope;
-use Componenta\CQRS\Command\Transport\ExecutionMode;
-use Componenta\CQRS\Command\Transport\TransportInterface;
-use Componenta\CQRS\Command\Transport\TransportRegistry;
-use Componenta\CQRS\Command\Transport\TransportRegistryInterface;
-use Componenta\CQRS\Command\Transport\OperationContextSerializerInterface;
-use Componenta\CQRS\Command\Transport\JsonOperationContextSerializer;
+use Componenta\CQRS\Policy\Queue\ActorAwareCommandCodec;
 use Componenta\CQRS\Policy\Transport\ActorRepositoryInterface;
+use Componenta\CQRS\Queue\Attribute\Async;
+use Componenta\CQRS\Queue\CommandRegistration;
+use Componenta\CQRS\Queue\CommandRegistry;
+use Componenta\CQRS\Queue\ContextHeaders;
+use Componenta\CQRS\Queue\EnqueueMiddleware;
+use Componenta\CQRS\Queue\ExecutionMode;
+use Componenta\CQRS\Queue\QueueCommandHandler;
 use Componenta\CQRS\Query\Attribute\AsQueryHandler;
 use Componenta\CQRS\Query\QueryBusInterface;
 use Componenta\DI\ContainerFactory;
@@ -51,7 +49,15 @@ use Componenta\Policy\Actor\Guest;
 use Componenta\Policy\Policies\Allow;
 use Componenta\CQRS\Retry\Attribute\Retry;
 use Componenta\CQRS\Lock\Attribute\Lock;
-use Componenta\CQRS\Transport\Attribute\Async;
+use Componenta\Clock\Clock;
+use Componenta\Queue\Codec\JsonMessageCodec;
+use Componenta\Queue\FailureQuery;
+use Componenta\Queue\FailureReason;
+use Componenta\Queue\InMemory\InMemoryQueue;
+use Componenta\Queue\MessageLimits;
+use Componenta\Queue\ProcessingResult;
+use Componenta\Queue\Retry\NoRetryPolicy;
+use Componenta\Queue\Worker;
 use Componenta\Stdlib\PathResolver;
 use Componenta\Stdlib\PathResolverInterface;
 use Componenta\Tokenizer\ClassInfo;
@@ -66,7 +72,7 @@ function check(mixed $actual, mixed $expected, string $context): void
 {
     Assert::assertSame($expected, $actual, $context);
 }
-#[Async('audit'), Retry(attempts: 2, delayMs: 0), Lock('audit:{id}', blocking: false), Allow]
+#[Async('audit.integrated', destination: 'audit'), Retry(attempts: 2, delayMs: 0), Lock('audit:{id}', blocking: false), Allow]
 final readonly class IntegratedCommand implements ActorAwareInterface
 {
     public function __construct(public object $actor, public string $id, public bool $alwaysFail = false)
@@ -125,42 +131,18 @@ final readonly class IntegratedListener implements CommandListenerInterface
     public function handleEvent(CommandProcessEvent|CommandProcessedEvent|CommandFailedEvent $event): void
     {
         $this->state->events[] = $event::class;
-        $this->state->originalIds[] = $event->operation->attributes[CommandWorker::ATTR_ORIGINAL_OPERATION_ID] ?? null;
+        $this->state->originalIds[] = $event->operation->attributes[QueueCommandHandler::ATTR_ORIGINAL_OPERATION_ID] ?? null;
         $this->state->traceIds[] = $event->operation->attributes['trace'] ?? null;
     }
 }
-final class Queue implements TransportInterface
-{
-    public array $items = [];
-    public int $acks = 0;
-    public int $rejects = 0;
-    public function send(Envelope $envelope, int $delay = 0): Envelope
-    {
-        $this->items[] = $envelope;
-        return $envelope;
-    }
-    public function get(): ?Envelope
-    {
-        return array_shift($this->items);
-    }
-    public function ack(Envelope $envelope): void
-    {
-        ++$this->acks;
-    }
-    public function reject(Envelope $envelope): void
-    {
-        ++$this->rejects;
-    }
-}
-it('preserves transport, policy, retry, locking and transaction semantics with source and built maps', function (): void {
+it('preserves Queue delivery, policy, retry, locking and transaction semantics with source and built maps', function (): void {
     $root = sys_get_temp_dir() . '/cqrs_all_' . bin2hex(random_bytes(8));
     try {
         foreach (['source', 'built'] as $mode) {
             $database = new Database('audit', '', SQLiteDriver::create(new SQLiteDriverConfig()));
             $database->execute('CREATE TABLE audit_results (id TEXT NOT NULL, attempt INTEGER NOT NULL)');
-            $queue = new Queue();
-            $transports = new TransportRegistry();
-            $transports->register('audit', $queue);
+            $wire = new JsonMessageCodec(new MessageLimits(4096, 16384, 2048, 8));
+            $queue = new InMemoryQueue('audit', $wire, new Clock(), 60_000, 3);
             $state = new IntegrationState();
             $locks = new LockFactory(new InMemoryStore());
             $visits = 0;
@@ -179,6 +161,13 @@ it('preserves transport, policy, retry, locking and transaction semantics with s
                     throw new LogicException('Guest needs no repository.');
                 }
             };
+            $commands = new CommandRegistry([
+                CommandRegistration::fromAttribute(
+                    IntegratedCommand::class,
+                    new ActorAwareCommandCodec(IntegratedCommand::class, $actors),
+                    new ContextHeaders(jsonAttributes: ['trace' => 'trace']),
+                ),
+            ]);
             $composition = (new ConfigFactory())->create(
                 new Environment(['APP_ENV' => 'production']),
                 new \Componenta\App\ConfigProvider(),
@@ -189,50 +178,44 @@ it('preserves transport, policy, retry, locking and transaction semantics with s
                 new \Componenta\CQRS\Policy\ConfigProvider(),
                 new \Componenta\CQRS\Retry\ConfigProvider(),
                 new \Componenta\CQRS\Lock\ConfigProvider(),
-                new \Componenta\CQRS\Transport\ConfigProvider(),
-                new \Componenta\CQRS\Policy\Transport\ConfigProvider(),
                 static fn (): array => [
                     \Componenta\CQRS\ConfigKey::COMMAND_MIDDLEWARES => [
-                        PolicyMiddleware::class, TransportMiddleware::class, RetryMiddleware::class,
+                        PolicyMiddleware::class, EnqueueMiddleware::class, RetryMiddleware::class,
                         ResourceLockMiddleware::class, TransactionMiddleware::class, EventMiddleware::class,
                     ],
                     \Componenta\CQRS\ConfigKey::QUERY_MIDDLEWARES => [\Componenta\CQRS\Query\Middleware\PolicyMiddleware::class],
-                    DIKey::DEPENDENCIES => [DIKey::DELEGATORS => [OperationContextSerializerInterface::class => [static fn (OperationContextSerializerInterface $inner) => new JsonOperationContextSerializer(['trace'])]], DIKey::SERVICES => [
+                    DIKey::DEPENDENCIES => [DIKey::SERVICES => [
                         PathResolverInterface::class => new PathResolver($root),
                         \Componenta\App\ConfigKey::DISCOVERY_SOURCE => $classes,
                         ClassIteratorInterface::class => $classes,
                         DatabaseInterface::class => $database,
                         LockFactory::class => $locks,
                         IntegrationState::class => $state,
-                        TransportRegistryInterface::class => $transports,
-                        ActorRepositoryInterface::class => $actors,
+                        EnqueueMiddleware::class => new EnqueueMiddleware($commands, ['audit' => $queue->publisher()]),
                     ]],
                 ],
             );
             $container = (new ContainerFactory())->create($composition->config, $composition->dependencies);
             $bus = $container->get(CommandBusInterface::class);
-            $worker = new CommandWorker(
-                $bus,
-                $container->get(CommandSerializerInterface::class),
-                $container->get(OperationContextSerializerInterface::class),
-                $queue,
-                'audit',
-            );
-            $operation = $bus->dispatch(new IntegratedCommand(new Guest(), 'success'), ['trace' => 'audit-trace']);
-            check($operation->attributes[TransportMiddleware::ATTR_EXECUTION_MODE], ExecutionMode::ASYNC, 'producer mode');
+            $receiver = $queue->receiver();
+            $worker = new Worker($receiver, $wire, new QueueCommandHandler($bus, $commands, 'audit'), new NoRetryPolicy());
+            $trace = ['id' => 'audit-trace', 'span' => 42];
+            $operation = $bus->dispatch(new IntegratedCommand(new Guest(), 'success'), ['trace' => $trace]);
+            check($operation->attributes[EnqueueMiddleware::ATTR_EXECUTION_MODE], ExecutionMode::ASYNC, 'producer mode');
             check($state->attempts, [], 'producer does not handle command');
-            check($worker->processOne(), true, 'successful delivery');
-            check($queue->acks, 1, 'ack');
-            check($queue->rejects, 0, 'no rejection on retry success');
+            check($worker->processOne(), ProcessingResult::Acknowledged, 'successful delivery');
+            check($queue->failures()->page(new FailureQuery(10))->items, [], 'no rejection on retry success');
             check($state->attempts, ['success' => 2], 'retry executes twice');
             check($container->get(QueryBusInterface::class)->handle(new IntegratedQuery()), [['id' => 'success', 'attempt' => 2]], 'rollback and committed result');
             check($state->events, [CommandProcessEvent::class, CommandFailedEvent::class, CommandProcessEvent::class, CommandProcessedEvent::class], 'events for both attempts');
             check($state->originalIds, array_fill(0, 4, $operation->id->toString()), 'original operation id across retry');
-            check($state->traceIds, array_fill(0, 4, 'audit-trace'), 'transported trace');
-            $bus->dispatch(new IntegratedCommand(new Guest(), 'failure', true));
-            check($worker->processOne(), true, 'failed delivery consumed');
-            check($queue->acks, 1, 'failed command not acknowledged');
-            check($queue->rejects, 1, 'failed command rejected');
+            check($state->traceIds, array_fill(0, 4, $trace), 'transported trace');
+            $failedOperation = $bus->dispatch(new IntegratedCommand(new Guest(), 'failure', true));
+            check($worker->processOne(), ProcessingResult::Failed, 'failed delivery consumed');
+            $failures = $queue->failures()->page(new FailureQuery(10))->items;
+            check(count($failures), 1, 'one failed command retained');
+            check($failures[0]->messageId, $failedOperation->id->toString(), 'failed operation ID');
+            check($failures[0]->reason, FailureReason::Handler, 'handler failure');
             check($state->attempts, ['success' => 2, 'failure' => 2], 'retry exhausted');
             check($container->get(QueryBusInterface::class)->handle(new IntegratedQuery()), [['id' => 'success', 'attempt' => 2]], 'all failed attempts rolled back');
             foreach (['success', 'failure'] as $id) {
@@ -240,7 +223,8 @@ it('preserves transport, policy, retry, locking and transaction semantics with s
                 check($probe->acquire(false), true, 'lock released after ' . $id);
                 $probe->release();
             }
-            check($worker->processOne(), false, 'empty queue');
+            check($worker->processOne(), ProcessingResult::Idle, 'empty queue');
+            $receiver->close();
             check($visits, $mode === 'source' ? 1 : 0, 'source visit count');
             if ($mode === 'source') {
                 $container->get(ApplicationBuildOrchestrator::class)->build();

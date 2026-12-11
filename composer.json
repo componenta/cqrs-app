@@ -22,7 +22,7 @@
         "componenta/cqrs-lock": "Adds lock metadata and command locking.",
         "componenta/cqrs-policy": "Adds command policy integration.",
         "componenta/cqrs-retry": "Adds retry metadata and middleware.",
-        "componenta/cqrs-transport": "Adds async transport metadata and dispatch."
+        "componenta/cqrs-queue": "Publishes registered commands and consumes them through Componenta Queue."
     },
     "autoload": {
         "psr-4": {
