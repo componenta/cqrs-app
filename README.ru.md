@@ -126,4 +126,4 @@ composer --working-dir=integration install
 composer test:integration
 ```
 
-Нужны PHP 8.5.13 или новее и расширения `pdo_sqlite`, `mbstring`. Разместите согласованные рабочие копии Queue, CQRS Queue и CQRS Policy рядом с этим пакетом. Composer использует для них `dev-queue-cutover` с псевдонимами целевых версий API. В проверке также участвуют CQRS Transaction Cycle 3.1, CQRS Retry 4, CQRS Lock 4 и Policy 4.
+Нужны PHP 8.5.13 или новее и расширения `pdo_sqlite`, `mbstring`. Разместите согласованные рабочие копии Queue, CQRS Queue и CQRS Policy рядом с этим пакетом. Манифест интеграции использует их как Queue `1.1.x-dev`, CQRS Queue `1.1.x-dev` и CQRS Policy `5.0.x-dev`. В проверке также участвуют CQRS Transaction Cycle 3.1, CQRS Retry 4, CQRS Lock 4 и Policy 4.

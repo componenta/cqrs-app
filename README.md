@@ -126,4 +126,4 @@ composer --working-dir=integration install
 composer test:integration
 ```
 
-Use PHP 8.5.13 or later with `pdo_sqlite` and `mbstring`. Check out the matching Queue, CQRS Queue and CQRS Policy sources beside this package. The integration manifest identifies these three checkouts as `dev-queue-cutover`, with aliases for their target API lines. CQRS Transaction Cycle 3.1, CQRS Retry 4, CQRS Lock 4 and Policy 4 also participate in the suite.
+Use PHP 8.5.13 or later with `pdo_sqlite` and `mbstring`. Check out the matching Queue, CQRS Queue and CQRS Policy sources beside this package. The integration manifest admits these checkouts as Queue `1.1.x-dev`, CQRS Queue `1.1.x-dev` and CQRS Policy `5.0.x-dev`. CQRS Transaction Cycle 3.1, CQRS Retry 4, CQRS Lock 4 and Policy 4 also participate in the suite.
