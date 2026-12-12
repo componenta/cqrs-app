@@ -7,7 +7,7 @@
         "php": "^8.5.13",
         "componenta/app": "^6.0",
         "componenta/class-finder": "^2.2",
-        "componenta/config": "^4.0",
+        "componenta/config": "^4.1",
         "componenta/cqrs": "^5.0",
         "componenta/di": "^6.0",
         "componenta/tokenizer": "^1.0",

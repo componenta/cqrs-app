@@ -13,8 +13,6 @@ final class CqrsDiscoveryIndexFactory
 {
     public function __invoke(ContainerValue $container): CqrsDiscoveryIndex
     {
-        return new CqrsDiscoveryIndex($container->has(ClassIteratorInterface::class)
-            ? $container->get(ClassIteratorInterface::class, ClassIteratorInterface::class)
-            : new ClassIterator([]));
+        return new CqrsDiscoveryIndex($container->findService(ClassIteratorInterface::class) ?? new ClassIterator([]));
     }
 }

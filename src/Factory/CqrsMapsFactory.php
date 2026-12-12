@@ -23,11 +23,11 @@ final class CqrsMapsFactory
         $maps = $container->config->environment->bool('APP_DISCOVERY_SOURCE', false)
             || !$container->has(AppConfigKey::PREPARED_BUILD)
             ? null
-            : self::read($container->get(AppConfigKey::PREPARED_BUILD, PreparedBuild::class));
+            : self::read($container->service(AppConfigKey::PREPARED_BUILD, PreparedBuild::class));
         if ($maps !== null) {
             return $maps;
         }
-        $index = $container->get(CqrsDiscoveryIndex::class, CqrsDiscoveryIndex::class);
+        $index = $container->service(CqrsDiscoveryIndex::class);
         return RegistrationNormalizer::merge([
             'command_handlers' => $index->commandHandlers(),
             'query_handlers' => $index->queryHandlers(),

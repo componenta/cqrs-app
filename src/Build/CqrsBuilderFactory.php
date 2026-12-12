@@ -25,9 +25,7 @@ final class CqrsBuilderFactory
         /** @var list<array<string, mixed>> $queries */
         /** @var list<array<string, mixed>> $listeners */
         return new CqrsBuilder(
-            new CqrsDiscoveryIndex($container->has(AppConfigKey::DISCOVERY_SOURCE)
-                ? $container->get(AppConfigKey::DISCOVERY_SOURCE, ClassIteratorInterface::class)
-                : new ClassIterator([])),
+            new CqrsDiscoveryIndex($container->findService(AppConfigKey::DISCOVERY_SOURCE, ClassIteratorInterface::class) ?? new ClassIterator([])),
             $commands,
             $queries,
             $listeners,
