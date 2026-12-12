@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   integration:
-    uses: componenta/skeleton/.github/workflows/build-integration.yml@97c861ed9765b380d3fe7115f87724b8f43431bb
+    uses: componenta/skeleton/.github/workflows/build-integration.yml@593822ea61eee38aa3e7b69fed8b6fd8c9598d71
     with:
       repository: ${{ github.repository }}
       revision: ${{ github.sha }}
