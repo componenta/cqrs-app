@@ -19,6 +19,7 @@ use Componenta\Config\ConfigKey as DIKey;
 use Componenta\CQRS\App\Build\CqrsBuilder;
 use Componenta\CQRS\Command\CommandBusInterface;
 use Componenta\CQRS\Query\QueryBusInterface;
+use Componenta\CQRS\Queue\CommandRegistry;
 use Componenta\DI\ContainerFactory;
 use Componenta\Stdlib\PathResolver;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -33,6 +34,8 @@ it('runs ordinary app build with shared filesystem discovery and lazy builders i
     file_put_contents($fixture, <<<'PHP'
 <?php
 namespace AuditFs;
+#[\Componenta\CQRS\Queue\Attribute\Async('audit.archive', destination: 'archives')]
+final readonly class Archive { public function __construct(public string $value) {} }
 final readonly class Message { public function __construct(public string $value) {} }
 #[\Componenta\CQRS\Command\Attribute\AsCommandHandler]
 #[\Componenta\CQRS\Query\Attribute\AsQueryHandler]
@@ -110,9 +113,12 @@ PHP);
             $container = $create(['command' => 'app:build'], $environment);
             $before = $container->get(CommandBusInterface::class)->dispatch(new AuditFs\Message('source'))->result?->value;
             Assert::assertSame('filesystem:source', $before);
+            $archive = new AuditFs\Archive('test');
+            Assert::assertSame('archives', $container->get(CommandRegistry::class)->forCommand($archive)?->destination);
             Assert::assertSame(0, Runner::run(Scope::CLI, $container), $output->fetch());
             Assert::assertSame($initial + 1, $builderConstructions);
             $fresh = $create(['command' => 'list'], $environment, false);
+            Assert::assertSame('archives', $fresh->get(CommandRegistry::class)->forCommand($archive)?->destination);
             Assert::assertSame('filesystem:built', $fresh->get(CommandBusInterface::class)->dispatch(new AuditFs\Message('built'))->result?->value);
             Assert::assertSame('filesystem:query', $fresh->get(QueryBusInterface::class)->handle(new AuditFs\Message('query')));
 

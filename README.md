@@ -1,6 +1,6 @@
 # Componenta CQRS App
 
-`componenta/cqrs-app` discovers handlers and listeners from attributes and prepares application artifacts containing their registrations. The CQRS buses and locators are provided by [componenta/cqrs](https://github.com/componenta/cqrs).
+`componenta/cqrs-app` discovers handlers, listeners and asynchronous commands from attributes and prepares application artifacts containing their registrations. The CQRS buses and locators are provided by [componenta/cqrs](https://github.com/componenta/cqrs).
 
 ## Installation
 
@@ -8,7 +8,7 @@
 composer require componenta/cqrs-app
 ```
 
-CQRS App 6 requires PHP 8.5.13+, App 6, Config 4, DI 6 and CQRS 5. Class Finder supplies the shared class iterator; Tokenizer supplies class reflection. Install App Console 6 to run `app:build`.
+CQRS App 6 requires PHP 8.5.13+, App 6, Config 4, DI 6, CQRS 5 and Reflection 3.1. Class Finder supplies the shared class iterator and Tokenizer supplies class metadata. Install App Console 6 to run `app:build`.
 
 Register providers in this order:
 
@@ -44,7 +44,7 @@ final class PublishPostHandler
 }
 ```
 
-Use `AsQueryHandler` for query handlers. A handler attribute can be declared on the class or on its public, non-static method. A class-level handler uses `__invoke()`, or `handle()` when `__invoke()` is absent. The first parameter identifies the message unless the attribute specifies its name. Required additional parameters are not injected when the handler is invoked.
+Use `AsQueryHandler` for query handlers. A handler attribute can be declared on the class or on its public, non-static method. A class-level handler uses `__invoke()`, or `handle()` when `__invoke()` is absent. The first parameter identifies the message unless the attribute specifies its name. Required additional parameters are not injected when the handler is invoked. Discovery resolves `self` and `parent` in the class declaring the method, including methods imported from traits.
 
 Listeners implement `CommandListenerInterface`:
 
@@ -69,17 +69,46 @@ Add `EventMiddleware::class` to `Componenta\CQRS\ConfigKey::COMMAND_MIDDLEWARES`
 
 Explicit registrations use the core `cqrs.command_handlers`, `cqrs.query_handlers`, and `cqrs.command_listeners` lists. Identical explicit/discovered registrations collapse. Conflicting handlers fail. Identical attribute listener declarations collapse; duplicate explicit listener declarations fail. Listener order is priority descending, then service ID and canonical event list.
 
+## Asynchronous commands
+
+Install `componenta/cqrs-queue` and include the command classes in application discovery. Add `EnqueueMiddleware::class` to `Componenta\CQRS\ConfigKey::COMMAND_MIDDLEWARES` in the desired order. Configure each publisher once in the application's DI factories.
+
+```php
+use Componenta\Config\ContainerValue;
+use Componenta\CQRS\Queue\Attribute\Async;
+use Componenta\CQRS\Queue\CommandRegistry;
+use Componenta\CQRS\Queue\EnqueueMiddleware;
+
+#[Async('product.update', destination: 'products', codec: UpdateProductCodec::class)]
+final readonly class UpdateProduct
+{
+    public function __construct(public string $id, public string $name) {}
+}
+
+$factories[EnqueueMiddleware::class] = static fn (ContainerValue $container) =>
+    new EnqueueMiddleware($container->service(CommandRegistry::class), [
+        'products' => $publisher,
+    ]);
+```
+
+Pass the container's `CommandRegistry` to the worker's `QueueCommandHandler` for the same destination. A producer can discover a command without its handler. Commands without `#[Async]` pass through this middleware. Each message name and schema version pair must be unique across destinations.
+
+- `codec` identifies a DI service implementing `CommandCodecInterface`. It takes precedence even for commands with an actor.
+- With no override, commands implementing `Componenta\Policy\Actor\ActorAwareInterface` use `ActorAwareCommandCodec`. Install `componenta/cqrs-policy` and register `Componenta\Identity\IdentityProviderInterface`. Registry creation fails if either is missing.
+- Other commands default to `JsonCommandCodec`. Register `ContextHeaders` in DI to share an explicit context mapping across discovered commands. The default mapping is empty.
+
 ## Runtime and building
 
-The provider registers three factories:
+The provider registers the following services.
 
 | Service | Purpose |
 |---|---|
 | `cqrs.maps` | Shared arrays used by the core locator factories. |
-| `CqrsDiscoveryIndex` | Lazily extracts all three registration sections in one pass. Concurrent or reentrant calls during an active scan throw `LogicException` without changing that scan's state. |
+| `CqrsDiscoveryIndex` | Lazily collects handlers, listeners and asynchronous commands in one pass. Concurrent or reentrant calls during an active scan throw `LogicException` without changing that scan's state. |
+| `CommandRegistry` | Resolves command codecs and indexes routes when CQRS Queue is installed. |
 | `CqrsBuilder` | Registered in `app.builders`; writes a complete artifact from original source. |
 
-`CqrsBuilder` writes the artifact ID `cqrs.maps` with schema version 1. App owns the build directory, serialization, generation manifest and publication. There is no package-specific output path.
+`CqrsBuilder` writes `cqrs.maps` and, with CQRS Queue installed, `cqrs.async` (both schema version 1). The latter stores route parameters and optional codec IDs. Services are resolved in each runtime container. Rebuild after changing attributes. Both artifacts support required mode, optional source fallback and `APP_DISCOVERY_SOURCE=1`. App owns the build directory, serialization, generation manifest and publication.
 
 ```bash
 php bin/console.php app:build
@@ -89,7 +118,7 @@ The ordinary console command creates a fresh source composition for the build, i
 
 `CqrsBuilder::build(BuildContext $build)` reads the original discovery index and explicit registrations and passes the complete normalized payload to `BuildContext::write()`. It never reads the currently selected runtime map. App publishes the complete generation only after every builder succeeds. A source, registration or storage error leaves the previous generation selected; a partial CQRS map is never published.
 
-The payload contains exactly these sections:
+The `cqrs.maps` payload has three sections.
 
 ```php
 return [
@@ -107,7 +136,7 @@ These rules apply in every environment. A current artifact avoids discovery whil
 
 ## Metadata
 
-Command metadata is supplied by the core `ReflectionCommandMetadataProvider`. It creates fresh attribute instances on demand and works for commands absent from handler maps. The builder stores only handler/listener registrations. Retry, lock and transport metadata remain runtime concerns.
+The core `ReflectionCommandMetadataProvider` creates fresh attribute instances on demand, including for commands absent from handler maps. Retry and lock middleware use this provider at runtime. CQRS App reads `#[Async]` during discovery and stores queue routes in `cqrs.async` during the build.
 
 ## Migration
 

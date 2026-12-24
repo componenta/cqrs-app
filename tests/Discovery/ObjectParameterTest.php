@@ -16,6 +16,35 @@ use Componenta\Tokenizer\ClassInfo;
 final class IterableObjectMessage extends ArrayObject
 {
 }
+trait HandlesSelf
+{
+    public function __invoke(SeLf $message): string
+    {
+        return 'self';
+    }
+}
+#[AsCommandHandler]
+#[AsQueryHandler]
+final class SelfMessageHandler
+{
+    use HandlesSelf;
+}
+class ParentMessage
+{
+}
+trait HandlesParent
+{
+    public function __invoke(PaReNt $message): string
+    {
+        return 'parent';
+    }
+}
+#[AsCommandHandler(ParentMessage::class)]
+#[AsQueryHandler(ParentMessage::class)]
+final class ParentMessageHandler extends ParentMessage
+{
+    use HandlesParent;
+}
 final class CallableObjectMessage
 {
     public function __invoke(): string
@@ -82,7 +111,7 @@ final class NonCallableObjectHandler
     }
 }
 
-it('dispatches iterable, callable and compound object types from source and built maps', function (
+it('dispatches object parameter types from source and built maps', function (
     string $handlerClass,
     object $message,
     string $expected,
@@ -112,6 +141,8 @@ it('dispatches iterable, callable and compound object types from source and buil
     'iterable' => [IterableObjectHandler::class, new IterableObjectMessage(['iterable result']), 'iterable result'],
     'callable' => [CallableObjectHandler::class, new CallableObjectMessage(), 'callable result'],
     'compound type' => [CompoundObjectHandler::class, new IterableObjectMessage(['first', 'second']), 'count:2'],
+    'inferred relative type' => [SelfMessageHandler::class, new SelfMessageHandler(), 'self'],
+    'explicit relative type' => [ParentMessageHandler::class, new ParentMessage(), 'parent'],
 ])->with([false, true]);
 
 it('rejects an explicit object class incompatible with its parameter type', function (string $handlerClass): void {

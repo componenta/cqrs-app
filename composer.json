@@ -5,17 +5,20 @@
     "license": "MIT",
     "require": {
         "php": "^8.5.13",
-        "componenta/app": "^6.0",
-        "componenta/class-finder": "^2.2",
+        "componenta/app": "^6.0.1",
+        "componenta/class-finder": "^2.4",
         "componenta/config": "^4.1",
-        "componenta/cqrs": "^5.0",
-        "componenta/di": "^6.0",
-        "componenta/tokenizer": "^1.0",
+        "componenta/cqrs": "^5.0.1",
+        "componenta/di": "^6.1",
+        "componenta/reflection": "^3.1.2",
+        "componenta/tokenizer": "^1.0.3",
         "psr/container": "^2.0"
     },
     "require-dev": {
-        "componenta/app-console": "^6.0",
-        "pestphp/pest": "^4.0",
+        "componenta/app-console": "^6.0.1",
+        "componenta/cqrs-policy": "^5.0",
+        "componenta/cqrs-queue": "^1.1",
+        "pestphp/pest": "^4.0 || ^5.5",
         "phpstan/phpstan": "^2.0"
     },
     "suggest": {
@@ -36,6 +39,10 @@
     },
     "minimum-stability": "stable",
     "extra": {
+        "branch-alias": {
+            "dev-main": "6.0.x-dev",
+            "dev-dev": "6.0.x-dev"
+        },
         "componenta": {
             "config-providers": [
                 "Componenta\\CQRS\\App\\ConfigProvider"

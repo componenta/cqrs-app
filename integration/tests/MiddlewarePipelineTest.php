@@ -18,6 +18,7 @@ use Componenta\ClassFinder\ClassIterator;
 use Componenta\ClassFinder\ClassIteratorInterface;
 use Componenta\Config\ConfigFactory;
 use Componenta\Config\ConfigKey as DIKey;
+use Componenta\Config\ContainerValue;
 use Componenta\Config\Environment;
 use Componenta\CQRS\Command\Attribute\AsCommandHandler;
 use Componenta\CQRS\Command\Attribute\AsCommandListener;
@@ -32,9 +33,7 @@ use Componenta\CQRS\Command\Middleware\RetryMiddleware;
 use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Command\Middleware\TransactionMiddleware;
 use Componenta\CQRS\Command\Middleware\EventMiddleware;
-use Componenta\CQRS\Policy\Queue\ActorAwareCommandCodec;
 use Componenta\CQRS\Queue\Attribute\Async;
-use Componenta\CQRS\Queue\CommandRegistration;
 use Componenta\CQRS\Queue\CommandRegistry;
 use Componenta\CQRS\Queue\ContextHeaders;
 use Componenta\CQRS\Queue\EnqueueMiddleware;
@@ -94,6 +93,7 @@ final class IntegrationState
     public array $events = [];
     public array $originalIds = [];
     public array $traceIds = [];
+    public array $completed = [];
 }
 #[AsCommandHandler]
 final readonly class IntegratedHandler
@@ -133,6 +133,7 @@ final readonly class IntegratedListener implements CommandListenerInterface
     public function handleEvent(CommandProcessEvent|CommandProcessedEvent|CommandFailedEvent $event): void
     {
         $this->state->events[] = $event::class;
+        $this->state->completed[] = $event->operation->isCompleted;
         $this->state->originalIds[] = $event->operation->attributes[QueueCommandHandler::ATTR_ORIGINAL_OPERATION_ID] ?? null;
         $this->state->traceIds[] = $event->operation->attributes['trace'] ?? null;
     }
@@ -153,7 +154,7 @@ it('preserves Queue delivery, policy, retry, locking and transaction semantics w
                 if ($mode === 'built') {
                     throw new RuntimeException('Built integration scanned source.');
                 }
-                foreach ([IntegratedHandler::class, IntegratedQueryHandler::class, IntegratedListener::class] as $class) {
+                foreach ([IntegratedCommand::class, IntegratedHandler::class, IntegratedQueryHandler::class, IntegratedListener::class] as $class) {
                     yield $class => new ClassInfo($class);
                 }
             })());
@@ -163,13 +164,6 @@ it('preserves Queue delivery, policy, retry, locking and transaction semantics w
                     throw new LogicException('Guest needs no repository.');
                 }
             };
-            $commands = new CommandRegistry([
-                CommandRegistration::fromAttribute(
-                    IntegratedCommand::class,
-                    new ActorAwareCommandCodec(IntegratedCommand::class, $actors),
-                    new ContextHeaders(jsonAttributes: ['trace' => 'trace']),
-                ),
-            ]);
             $composition = (new ConfigFactory())->create(
                 new Environment(['APP_ENV' => 'production']),
                 new \Componenta\App\ConfigProvider(),
@@ -186,26 +180,40 @@ it('preserves Queue delivery, policy, retry, locking and transaction semantics w
                         ResourceLockMiddleware::class, TransactionMiddleware::class, EventMiddleware::class,
                     ],
                     \Componenta\CQRS\ConfigKey::QUERY_MIDDLEWARES => [\Componenta\CQRS\Query\Middleware\PolicyMiddleware::class],
-                    DIKey::DEPENDENCIES => [DIKey::SERVICES => [
-                        PathResolverInterface::class => new PathResolver($root),
-                        \Componenta\App\ConfigKey::DISCOVERY_SOURCE => $classes,
-                        ClassIteratorInterface::class => $classes,
-                        DatabaseInterface::class => $database,
-                        LeaseManagerInterface::class => $locks,
-                        IntegrationState::class => $state,
-                        EnqueueMiddleware::class => new EnqueueMiddleware($commands, ['audit' => $queue->publisher()]),
-                    ]],
+                    DIKey::DEPENDENCIES => [
+                        DIKey::SERVICES => [
+                            PathResolverInterface::class => new PathResolver($root),
+                            \Componenta\App\ConfigKey::DISCOVERY_SOURCE => $classes,
+                            ClassIteratorInterface::class => $classes,
+                            DatabaseInterface::class => $database,
+                            LeaseManagerInterface::class => $locks,
+                            IntegrationState::class => $state,
+                            IdentityProviderInterface::class => $actors,
+                            ContextHeaders::class => new ContextHeaders(jsonAttributes: ['trace' => 'trace']),
+                        ],
+                        DIKey::FACTORIES => [
+                            EnqueueMiddleware::class => static fn (ContainerValue $container): EnqueueMiddleware => new EnqueueMiddleware(
+                                $container->service(CommandRegistry::class),
+                                ['audit' => $queue->publisher()],
+                            ),
+                        ],
+                    ],
                 ],
             );
             $container = (new ContainerFactory())->create($composition->config, $composition->dependencies);
             $bus = $container->get(CommandBusInterface::class);
+            $commands = $container->service(CommandRegistry::class);
             $receiver = $queue->receiver();
             $worker = new Worker($receiver, $wire, new QueueCommandHandler($bus, $commands, 'audit'), new NoRetryPolicy());
             $trace = ['id' => 'audit-trace', 'span' => 42];
             $operation = $bus->dispatch(new IntegratedCommand(new Guest(), 'success'), ['trace' => $trace]);
             check($operation->attributes[EnqueueMiddleware::ATTR_EXECUTION_MODE], ExecutionMode::ASYNC, 'producer mode');
+            check($operation->isCompleted, false, 'pending producer operation');
+            check(EnqueueMiddleware::isAsync($operation), true, 'published operation');
             check($state->attempts, [], 'producer does not handle command');
             check($worker->processOne(), ProcessingResult::Acknowledged, 'successful delivery');
+            check($operation->isCompleted, false, 'worker completion leaves the producer operation intact');
+            check($state->completed, [false, false, false, true], 'only the successful retry completed');
             check($queue->failures()->page(new FailureQuery(10))->items, [], 'no rejection on retry success');
             check($state->attempts, ['success' => 2], 'retry executes twice');
             check($container->get(QueryBusInterface::class)->handle(new IntegratedQuery()), [['id' => 'success', 'attempt' => 2]], 'rollback and committed result');

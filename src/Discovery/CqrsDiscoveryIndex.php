@@ -11,6 +11,9 @@ use Componenta\CQRS\Command\Attribute\AsCommandListener;
 use Componenta\CQRS\Command\Event\CommandListenerInterface;
 use Componenta\CQRS\Internal\RegistrationNormalizer;
 use Componenta\CQRS\Query\Attribute\AsQueryHandler;
+use Componenta\CQRS\Queue\Attribute\Async;
+use Componenta\Reflection\ReflectionType as MessageType;
+use InvalidArgumentException;
 use LogicException;
 use ReflectionAttribute;
 use ReflectionClass;
@@ -34,6 +37,8 @@ final class CqrsDiscoveryIndex
     private array $queryHandlers = [];
     /** @var array<array-key, list<Listener>> */
     private array $commandListeners = [];
+    /** @var array<class-string, Async> */
+    private array $asyncCommands = [];
     private bool $loaded = false;
     private bool $loading = false;
     private ?Throwable $failure = null;
@@ -63,6 +68,13 @@ final class CqrsDiscoveryIndex
         return $this->commandListeners;
     }
 
+    /** @return array<class-string, Async> */
+    public function asyncCommands(): array
+    {
+        $this->load();
+        return $this->asyncCommands;
+    }
+
     private function load(): void
     {
         if ($this->failure !== null) {
@@ -82,6 +94,7 @@ final class CqrsDiscoveryIndex
                 $this->discoverHandlers($reflector, AsCommandHandler::class, 'command');
                 $this->discoverHandlers($reflector, AsQueryHandler::class, 'query');
                 $this->discoverListeners($reflector);
+                $this->discoverAsyncCommand($reflector);
             }
             $this->commandHandlers = RegistrationNormalizer::handlers($this->commandHandlers, 'command_handlers');
             $this->queryHandlers = RegistrationNormalizer::handlers($this->queryHandlers, 'query_handlers');
@@ -91,6 +104,7 @@ final class CqrsDiscoveryIndex
             $this->commandHandlers = [];
             $this->queryHandlers = [];
             $this->commandListeners = [];
+            $this->asyncCommands = [];
             $this->failure = $exception;
             throw $exception;
         } finally {
@@ -98,8 +112,34 @@ final class CqrsDiscoveryIndex
         }
     }
 
+    /** @param ReflectionClass<covariant object> $reflector */
+    private function discoverAsyncCommand(ReflectionClass $reflector): void
+    {
+        $attributes = $reflector->getAttributes(Async::class);
+        if ($attributes === []) {
+            return;
+        }
+        if (!class_exists(Async::class)) {
+            throw new InvalidDiscoveryDeclarationException('Async commands require componenta/cqrs-queue.');
+        }
+        if (count($attributes) !== 1) {
+            throw new InvalidDiscoveryDeclarationException(sprintf(
+                'Command "%s" must declare exactly one Async attribute.',
+                $reflector->getName(),
+            ));
+        }
+        $route = $attributes[0]->newInstance();
+        if (!AsyncCommandMap::supports($reflector, $route)) {
+            throw new InvalidDiscoveryDeclarationException(sprintf(
+                'Async command "%s" must be a concrete class with a public constructor or custom codec.',
+                $reflector->getName(),
+            ));
+        }
+        $this->asyncCommands[$reflector->getName()] = $route;
+    }
+
     /**
-     * @param ReflectionClass<object> $reflector
+     * @param ReflectionClass<covariant object> $reflector
      * @param class-string<AsCommandHandler|AsQueryHandler> $attribute
      * @param 'command'|'query' $kind
      */
@@ -265,14 +305,7 @@ final class CqrsDiscoveryIndex
             ));
         }
 
-        $declaringClass = $method->getDeclaringClass();
-
-        return match ($type->getName()) {
-            'self' => $declaringClass->getName(),
-            'parent' => $this->parentClassName($declaringClass)
-                ?? throw new InvalidDiscoveryDeclarationException('Cannot infer a parent CQRS message type without a parent class.'),
-            default => $type->getName(),
-        };
+        return $this->messageClass($type, $method->getDeclaringClass());
     }
 
     /**
@@ -420,21 +453,17 @@ final class CqrsDiscoveryIndex
             };
         }
 
-        $accepted = match ($type->getName()) {
-            'self' => $scope?->getName(),
-            'parent' => $scope === null ? null : $this->parentClassName($scope),
-            default => $type->getName(),
-        };
-
-        return $accepted !== null && is_a($message, $accepted, true);
+        return is_a($message, $this->messageClass($type, $scope), true);
     }
 
-    /** @param ReflectionClass<object> $class */
-    private function parentClassName(ReflectionClass $class): ?string
+    /** @param ReflectionClass<object>|null $scope */
+    private function messageClass(ReflectionNamedType $type, ?ReflectionClass $scope): string
     {
-        $parent = $class->getParentClass();
-
-        return $parent === false ? null : $parent->getName();
+        try {
+            return MessageType::getTypeNames($type, $scope)[0];
+        } catch (InvalidArgumentException $error) {
+            throw new InvalidDiscoveryDeclarationException($error->getMessage(), previous: $error);
+        }
     }
 
     /**
@@ -474,7 +503,7 @@ final class CqrsDiscoveryIndex
     }
 
     /**
-     * @param ReflectionClass<object> $reflector
+     * @param ReflectionClass<covariant object> $reflector
      */
     private function discoverListeners(ReflectionClass $reflector): void
     {

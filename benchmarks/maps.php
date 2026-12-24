@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Componenta\App\ConfigKey as AppConfigKey;
 use Componenta\ClassFinder\ClassIterator;
 use Componenta\Config\Config;
 use Componenta\Config\ContainerValue;
@@ -9,9 +10,8 @@ use Componenta\Config\Environment;
 use Componenta\CQRS\App\Build\CqrsBuilder;
 use Componenta\CQRS\App\Discovery\CqrsDiscoveryIndex;
 use Componenta\CQRS\App\Factory\CqrsMapsFactory;
+use Componenta\CQRS\App\Tests\BuildFixture;
 use Componenta\CQRS\Command\Locator\CommandHandlerLocator;
-use Componenta\Stdlib\PathResolver;
-use Componenta\Stdlib\PathResolverInterface;
 use Componenta\Tokenizer\ClassInfo;
 use Psr\Container\ContainerInterface;
 
@@ -58,10 +58,9 @@ function medianMicros(Closure $work, int $samples, int $repetitions = 1): float
 }
 
 $root = sys_get_temp_dir() . '/cqrs_benchmark_' . bin2hex(random_bytes(8));
-mkdir($root);
-$file = $root . '/cqrs.php';
+mkdir($root, 0700);
 try {
-    (new CqrsBuilder(indexForBenchmark($names), $file))->build();
+    $prepared = BuildFixture::build($root, new CqrsBuilder(indexForBenchmark($names)));
     $factory = new CqrsMapsFactory();
     $container = new class () implements ContainerInterface {
         public array $services = [];
@@ -74,20 +73,25 @@ try {
             return array_key_exists($id, $this->services);
         }
     };
-    $container->services[PathResolverInterface::class] = new PathResolver($root);
-    $container->services[CqrsDiscoveryIndex::class] = indexForBenchmark($names);
-    $environment = new Environment([]);
-    $source = new ContainerValue($container, new Config(['cqrs.map_file' => 'absent.php'], $environment));
-    $built = new ContainerValue($container, new Config(['cqrs.map_file' => 'cqrs.php'], $environment));
+    $config = new Config([], new Environment([]));
+    $source = new ContainerValue($container, $config);
     $sourceMicros = medianMicros(static function () use ($container, $names, $factory, $source): void {
         $container->services[CqrsDiscoveryIndex::class] = indexForBenchmark($names);
         $factory($source);
     }, 31);
+    $sourceMaps = $factory($source);
+    // Fail on a missing artifact instead of timing a fallback to discovery.
+    unset($container->services[CqrsDiscoveryIndex::class]);
+    $container->services[AppConfigKey::PREPARED_BUILD] = $prepared;
+    $built = new ContainerValue($container, $config);
     $fileMicros = medianMicros(static function () use ($factory, $built): void {
         $factory($built);
     }, 31);
 
     $maps = $factory($built);
+    if ($maps !== $sourceMaps || count($maps['command_handlers']) !== $count) {
+        throw new RuntimeException('Source and prepared maps must contain the same handlers.');
+    }
     $container->services[CqrsBenchHandler0::class] = new CqrsBenchHandler0();
     $locator = new CommandHandlerLocator($maps['command_handlers'], $container);
     $command = new CqrsBenchCommand0();
@@ -107,11 +111,8 @@ try {
         'file_factory_median_us' => round($fileMicros, 2),
         'warm_locate_and_call_median_us' => round($lookupMicros, 3),
         'source_to_file_ratio' => round($sourceMicros / $fileMicros, 2),
-        'scope' => 'Fresh discovery index or PHP file per factory call; loaded fixture classes, no filesystem scanning/tokenization or DI construction. Warm calls use the same locator implementation in both modes.',
+        'scope' => 'Fresh discovery index or prepared artifact read per factory call. Fixture classes are loaded. Directory scanning, tokenization and DI construction are excluded.',
     ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR), PHP_EOL;
 } finally {
-    if (is_file($file)) {
-        unlink($file);
-    }
-    rmdir($root);
+    BuildFixture::remove($root);
 }
